@@ -1,110 +1,70 @@
 "use client";
+import { useRefreshKey } from "@/hooks/useRefreshKey";
 import Layout from "@/components/Layout";
 import { useEffect, useState } from "react";
-import { fetchBestOfTheRestResults, ResultItem } from "@/lib/api/results";
-import { RankType, RacerType } from "@/lib/api/racers";
+import { RacerType } from "@/lib/api/racers";
 import { RaceType } from "@/lib/api/races";
+import { fetchBestOfTheRestPublished, fetchPublication, RoundPublication } from "@/lib/api/publication";
 import { Leaderboard } from "@/components/results/Leaderboard";
+import BestOfTheRestSection from "@/components/results/BestOfTheRestSection";
+import PeoplesChoiceSection from "@/components/voting/PeoplesChoiceSection";
+import TeamStandingsSection from "@/components/results/TeamStandingsSection";
 
+const DIVISIONS = [RacerType.CUB, RacerType.SIBLING, RacerType.ADULT];
+
+/**
+ * What families see (#97): only the finals, Best of the Rest and People's
+ * Choice winners the organizer has published. Organizers see the same page, as
+ * a preview, and publish from /organizer/results.
+ */
 export default function ResultsPage() {
+  const [rounds, setRounds] = useState<RoundPublication[] | null>(null);
+  const [bestPublished, setBestPublished] = useState(false);
 
-  const [results, setResults] = useState<Record<string, ResultItem[]>>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const refreshKey = useRefreshKey();
 
   useEffect(() => {
     let cancelled = false;
-    async function load() {
-      try {
-        const ranks = Object.values(RankType);
-        const resultsObj: Record<string, ResultItem[]> = {};
-        for (const rank of ranks) {
-          try {
-            const res = await fetchBestOfTheRestResults(rank);
-            resultsObj[rank] = res;
-          } catch {
-            resultsObj[rank] = [];
-          }
-        }
-        if (!cancelled) setResults(resultsObj);
-      } catch (err) {
-        if (!cancelled) {
-          console.error("Error fetching results:", err);
-          setError("Failed to fetch results");
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
+    Promise.all([fetchPublication(), fetchBestOfTheRestPublished()])
+      .then(([r, b]) => {
+        if (cancelled) return;
+        setRounds(r);
+        setBestPublished(b);
+      })
+      // Nothing is shown if we can't tell what's published.
+      .catch(() => { if (!cancelled) setRounds(prev => prev ?? []); });
     return () => { cancelled = true; };
-  }, []);
+  }, [refreshKey]);
+
+  const publishedFinals = DIVISIONS.filter(d =>
+    rounds?.some(r => r.racerType === d && r.stage === RaceType.Final && r.published),
+  );
 
   return (
     <Layout>
       <div className="max-w-7xl mx-auto mt-10">
         <h1 className="text-3xl font-bold mb-8">Race Results</h1>
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.CUB} />
+        {rounds !== null && publishedFinals.length === 0 && !bestPublished && (
+          <p className="text-gray-600 mb-8">Race results will be posted here once the organizer publishes them.</p>
+        )}
+        {publishedFinals.map(d => (
+          <div key={d} className="mb-8">
+            <Leaderboard raceType={RaceType.Final} racerType={d} />
           </div>
-
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.SIBLING} />            
-          </div>
-
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.ADULT} />            
-          </div>
-        {loading && <div>Loading results...</div>}
-        {error && <div className="text-red-600">{error}</div>}
-        <h2 className="text-2xl font-bold mb-8">Best of the rest...</h2>
-        {!loading && !error && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                    
-
-            {Object.entries(results).map(([rank, items]) => (
-              <div key={rank} className="rounded-xl border border-gray-200 bg-white/70 backdrop-blur p-6 shadow-sm">
-                <h2 className="text-2xl font-semibold mb-4">{rank} Results</h2>
-                {items.length === 0 ? (
-                  <div className="text-gray-500">No results.</div>
-                ) : (
-                  <table className="min-w-full text-sm">
-                    <thead>
-                      <tr className="bg-gray-100">
-                        <th className="py-2 px-2 text-left">Place</th>
-                        <th className="py-2 px-2 text-left">Car</th>
-                        <th className="py-2 px-2 text-left">Racer</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((result: ResultItem, idx: number) => (
-                        <tr key={result.carId || idx} className="border-t">
-                          <td className="py-2 px-2">{result.place ?? idx + 1}</td>
-                          <td className="py-2 px-2">
-                            <a
-                              href={`/cars/${result.carId}`}
-                              className="text-blue-600 hover:underline"
-                            >
-                              {result.car?.name || result.carId}
-                            </a>
-                          </td>
-                          <td className="py-2 px-2">
-                            <a
-                              href={`/racers/${result.racerId}`}
-                              className="text-blue-600 hover:underline"
-                            >
-                              {result.car?.racer?.name || result.racerId}
-                            </a>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            ))}
+        ))}
+        <div className="mb-8">
+          <BestOfTheRestSection />
+        </div>
+        {/* Den and rank standings, once the cub final is published (#108). */}
+        {publishedFinals.includes(RacerType.CUB) && (
+          <div className="mt-12">
+            <TeamStandingsSection />
           </div>
         )}
+        {/* After the race results (#189). */}
+        <div className="mt-12">
+          <PeoplesChoiceSection />
+        </div>
       </div>
     </Layout>
   );

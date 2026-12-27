@@ -1,10 +1,12 @@
 "use client";
+import { useRefreshKey } from "@/hooks/useRefreshKey";
 import Layout from "@/components/Layout";
 import { useEffect, useState } from "react";
 import { fetchRacesByType, fetchHeatsForRace, Race, HeatLane, RACE_TYPE_LABELS} from "@/lib/api/races";
 import Link from "next/link";
 import { useAdmin } from "@/hooks/useAdmin";
-import logger, { log } from "@/lib/utils/log";
+import { log } from "@/lib/utils/log";
+import { divisionLabel, heatLabel, raceTitle, roundNumber } from "@/lib/utils/race-labels";
 
 
 interface RaceWithHeats extends Race {
@@ -18,7 +20,8 @@ export default function RacesPage() {
   const [data, setData] = useState<Record<number, RaceWithHeats[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { isAdmin, withAdmin } = useAdmin();
+  const { isAdmin } = useAdmin();
+  const refreshKey = useRefreshKey();
 
   
 
@@ -35,28 +38,32 @@ export default function RacesPage() {
               try {
                 const heatsByRank = await fetchHeatsForRace(Number(r.id));
                 withHeats.push({ ...r, heatsByRank });
-              } catch {
+              } catch (e) {
+                // A lost connection keeps the list as it was.
+                if (e instanceof TypeError) throw e;
                 withHeats.push({ ...r });
               }
             }
             result[raceType] = withHeats;
-          } catch {
+          } catch (e) {
+            if (e instanceof TypeError) throw e;
             result[raceType] = [];
           }
         }
         if (!cancelled) {
           log("Fetched race rounds data:", result);
-          setData(result)
+          setData(result);
+          setError(null);
         };
       } catch {
-        if (!cancelled) setError("Failed to load race rounds");
+        if (!cancelled && refreshKey === 0) setError("Failed to load race rounds");
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
     load();
     return () => { cancelled = true; };
-  }, []);
+  }, [refreshKey]);
 
   if (loading) return <Layout>Loading race rounds...</Layout>;
   if (error) return <Layout><div className="text-red-600">{error}</div></Layout>;
@@ -66,7 +73,7 @@ export default function RacesPage() {
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-3xl font-bold">Race Rounds</h1>
         {isAdmin && (
-          <Link href={withAdmin("/races/create")}
+          <Link href="/races/create"
             className="bg-blue-600 text-white px-4 py-2 rounded font-semibold hover:bg-blue-700 transition"
           >
             + Create Race
@@ -92,7 +99,7 @@ export default function RacesPage() {
                   <div key={race.id} className="border rounded-lg p-4 bg-white shadow">
                     <div className="flex justify-between items-center mb-2">
                       <div>
-                        <h3 className="font-bold">Race #{race.id} - Rank {race.rank}</h3>
+                        <h3 className="font-bold">Race #{race.id} - {raceTitle(race, roundNumber(race, races))}</h3>
                       </div>
                       <Link href={`/races/${race.id}`} className="text-blue-600 hover:underline">View Race</Link>
                     </div>
@@ -102,7 +109,7 @@ export default function RacesPage() {
                           .filter(([, heatsById]) => Object.keys(heatsById).length > 0)
                           .map(([rank, heatsById]) => (
                             <div key={rank} className="mb-6">
-                              <h4 className="text-lg font-semibold mb-2">{rank.charAt(0).toUpperCase() + rank.slice(1)} Heats</h4>
+                              <h4 className="text-lg font-semibold mb-2">{divisionLabel(rank)} Heats</h4>
                               <table className="min-w-full text-sm mb-4">
                                 <thead>
                                   <tr className="bg-gray-100">
@@ -118,11 +125,11 @@ export default function RacesPage() {
                                     return (
                                       <tr key={heatId} className="border-t">
                                         <td className="py-2 px-2 align-top">
-                                          Heat {Number(heatId) + 1}
+                                          {heatLabel(heatId)}
                                           {races.length > 0 && (
                                             <>
                                               {' '}
-                                              <Link href={withAdmin(`/races/${race.id}/heats/${heatId}`)} className="text-blue-600 hover:underline text-xs ml-2">View Heat</Link>
+                                              <Link href={`/races/${race.id}/heats/${heatId}`} className="text-blue-600 hover:underline text-xs ml-2">View Heat</Link>
                                             </>
                                           )}
                                         </td>
@@ -147,8 +154,8 @@ export default function RacesPage() {
                                               <span key={lane.carId}>
                                                 {/* Admin-only: wrap car name with link */}
                                                 <span className="admin">
-                                                  <Link href={withAdmin(`/cars/${lane.carId}`)} className="text-blue-600 hover:underline">
-                                                    {lane.car?.name || `Car #${lane.carId}`}
+                                                  <Link href={`/cars/${lane.carId}`} className="text-blue-600 hover:underline">
+                                                    {lane.car?.name || `Car #${lane.car?.carNumber ?? lane.carId}`}
                                                   </Link>
                                                 </span>
                                                 {idx < arr.length - 1 && (status === "Completed" ? " > " : " | ")}

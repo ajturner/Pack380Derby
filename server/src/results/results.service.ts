@@ -1,32 +1,48 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import { RankResultsResponseDto } from './dto/rank-results-response.dto';
 import { UnifiedResultsResponseDto } from './dto/unified-results-response.dto';
+import { HiddenRound, publishedKey } from '../publication/publication.logic';
+import { RaceStage } from '../common/types/race.types';
+import { findBestOfTheRest } from './best-of-the-rest.query';
+import { CarDetailsDto } from './dto/car-details.dto';
+import { TeamStandingsResponseDto } from './dto/team-standings-response.dto';
+import { computeTeamStandings } from '../race/scoring/den-standings';
+import {
+  groupRunoffLanes,
+  orderFinalStandings,
+} from '../race/scoring/final-standings';
 
 // Used to calculate weighted score: PLACE_WEIGHT_MULTIPLIER * original lane result
-const PLACE_WEIGHT_MULTIPLIER = 100
+const PLACE_WEIGHT_MULTIPLIER = 100;
 
 @Injectable()
 export class ResultsService {
   private readonly logger = new Logger(ResultsService.name);
-  
+
   constructor(private prisma: PrismaService) {}
 
   /**
    * Get unified results with flexible filtering based on the include parameter
    * Supports filtering by racerType, raceType, rank, or combinations
-   * 
+   *
    * @param include - Comma-separated filter values (e.g., "cub", "10", "lion,20")
    * @param exclude - Comma-separated raceType values to exclude (e.g., "30")
+   * @param hidden - Rounds not yet published; their heats are left out of every total (#97)
    * @returns Array of weighted total results
    */
-  async getUnifiedResults(include: string, exclude?: string): Promise<UnifiedResultsResponseDto[]> {
+  async getUnifiedResults(
+    include: string,
+    exclude?: string,
+    hidden: HiddenRound[] = [],
+  ): Promise<UnifiedResultsResponseDto[]> {
     if (!include || include.trim() === '') {
       throw new BadRequestException('include parameter is required');
     }
 
-    const parts = include.split(',').map(p => p.trim());
-    
+    const parts = include.split(',').map((p) => p.trim());
+
     // Parse the include parameter to determine filter type
     const filters: {
       racerType?: string;
@@ -37,12 +53,12 @@ export class ResultsService {
     // Valid racerTypes and ranks
     const racerTypes = ['cub', 'sibling', 'adult'];
     const ranks = ['lion', 'tiger', 'wolf', 'bear', 'webelos', 'aol'];
-    
+
     for (const part of parts) {
       const asNumber = parseInt(part);
-      
-      // Check if it's a raceType (number: 10, 20, 30, 40, 50)
-      if (!isNaN(asNumber) && [10, 20, 30, 40, 50].includes(asNumber)) {
+
+      // Check if it's a raceType (number: 10, 20, 30, 40, 50, 60)
+      if (!isNaN(asNumber) && [10, 20, 30, 40, 50, 60].includes(asNumber)) {
         filters.raceType = asNumber;
       }
       // Check if it's a racerType
@@ -52,20 +68,23 @@ export class ResultsService {
       // Check if it's a rank
       else if (ranks.includes(part.toLowerCase())) {
         filters.rank = part.toLowerCase();
-      }
-      else {
+      } else {
         throw new BadRequestException(
-          `Invalid filter value: "${part}". Must be a racerType (cub/sibling/adult), raceType (10/20/30/40/50), or rank (lion/tiger/wolf/bear/webelos/aol)`
+          `Invalid filter value: "${part}". Must be a racerType (cub/sibling/adult), raceType (10/20/30/40/50/60), or rank (lion/tiger/wolf/bear/webelos/aol)`,
         );
       }
     }
 
-    // Build the where clause based on filters
-    const whereClause: any = {
-      result: {
-        not: 0, // Only include records with actual results
-      },
-    };
+    // Build the where clause based on filters. A single stage also needs its
+    // unscored lanes, to tell which heats and cars are still to run (#89).
+    const stage = filters.raceType;
+    const whereClause: Prisma.HeatLaneWhereInput = stage
+      ? {}
+      : {
+          result: {
+            not: 0, // Only include records with actual results
+          },
+        };
 
     // Add racerType filter if specified
     if (filters.racerType) {
@@ -79,25 +98,25 @@ export class ResultsService {
 
     // Handle exclude parameter for raceTypes
     if (exclude && exclude.trim() !== '') {
-      const excludeParts = exclude.split(',').map(p => p.trim());
+      const excludeParts = exclude.split(',').map((p) => p.trim());
       const excludeRaceTypes: number[] = [];
-      
+
       for (const part of excludeParts) {
         const asNumber = parseInt(part);
-        if (!isNaN(asNumber) && [10, 20, 30, 40, 50].includes(asNumber)) {
+        if (!isNaN(asNumber) && [10, 20, 30, 40, 50, 60].includes(asNumber)) {
           excludeRaceTypes.push(asNumber);
         } else {
           throw new BadRequestException(
-            `Invalid exclude value: "${part}". Must be a raceType (10/20/30/40/50)`
+            `Invalid exclude value: "${part}". Must be a raceType (10/20/30/40/50/60)`,
           );
         }
       }
-      
+
       if (excludeRaceTypes.length > 0) {
         // If a specific raceType is included, we can't also exclude it
         if (filters.raceType && excludeRaceTypes.includes(filters.raceType)) {
           throw new BadRequestException(
-            'Cannot include and exclude the same raceType'
+            'Cannot include and exclude the same raceType',
           );
         }
         whereClause.raceType = {
@@ -112,13 +131,15 @@ export class ResultsService {
         racer: {
           rank: filters.rank,
         },
-        name: { not: 'blank' }, // Exclude blank cars
       };
-    } else {
-      // Always exclude blank cars
-      whereClause.car = {
-        name: { not: 'blank' },
-      };
+    }
+
+    // Leave out rounds the organizer hasn't published, so no total reveals them.
+    if (hidden.length > 0) {
+      whereClause.NOT = hidden.map((h) => ({
+        racerType: h.racerType,
+        raceType: { in: h.raceTypes },
+      }));
     }
 
     // Query heat lanes with the constructed filters
@@ -128,6 +149,8 @@ export class ResultsService {
         result: true,
         racerType: true,
         raceType: true,
+        raceId: true,
+        heatId: true,
         car: {
           select: {
             racer: {
@@ -142,180 +165,201 @@ export class ResultsService {
     });
 
     // Group results by carId and calculate weighted totals
-    const carResults = new Map<number, {
-      rank?: string | null;
-      racerType: string;
-      raceType?: number | null;
-      weightedTotal: number;
-    }>();
+    const carResults = new Map<
+      number,
+      {
+        rank?: string | null;
+        racerType: string;
+        raceType?: number | null;
+        weightedTotal: number;
+        heatsRun: number;
+        heatsScheduled: number;
+      }
+    >();
+    // Whether every lane of each heat has its place.
+    const heats = new Map<string, boolean>();
 
     heatLanes.forEach((lane) => {
-      if (lane.carId && lane.result !== null) {
-        const weightedScore = lane.result * PLACE_WEIGHT_MULTIPLIER;
-        const existing = carResults.get(lane.carId);
-        
-        if (existing) {
-          existing.weightedTotal += weightedScore;
-          // If we have a raceType filter, keep it in the result
-          if (!filters.raceType) {
-            existing.raceType = null; // Aggregating across race types
-          }
-        } else {
-          carResults.set(lane.carId, {
-            rank: lane.car?.racer?.rank || null,
-            racerType: lane.racerType,
-            raceType: filters.raceType || null,
-            weightedTotal: weightedScore,
-          });
-        }
+      // null is not run yet; 0 is what older data used for the same (#85).
+      const run = !!lane.result;
+      // Totals across stages only count places.
+      if (!lane.carId || (!stage && lane.result === null)) return;
+
+      const heat = `${lane.raceId}:${lane.heatId}`;
+      heats.set(heat, (heats.get(heat) ?? true) && run);
+
+      let car = carResults.get(lane.carId);
+      if (car) {
+        // Without a raceType filter the total spans race types.
+        if (!stage) car.raceType = null;
+      } else {
+        car = {
+          rank: lane.car?.racer?.rank || null,
+          racerType: lane.racerType,
+          raceType: stage || null,
+          weightedTotal: 0,
+          heatsRun: 0,
+          heatsScheduled: 0,
+        };
+        carResults.set(lane.carId, car);
+      }
+      car.heatsScheduled += 1;
+      if (run) {
+        car.heatsRun += 1;
+        car.weightedTotal += lane.result! * PLACE_WEIGHT_MULTIPLIER;
       }
     });
 
-    // Convert to response DTOs and sort by weightedTotal (ascending - lower is better)
-    return Array.from(carResults.entries())
+    const stageHeatsTotal = heats.size;
+    const stageHeatsRun = [...heats.values()].filter(Boolean).length;
+    // A stage nobody has raced yet has no standings.
+    if (stage && ![...carResults.values()].some((c) => c.heatsRun > 0)) {
+      return [];
+    }
+
+    // Convert to response DTOs, lowest weightedTotal first (lower is better).
+    // In a single stage, cars with heats still to run go after the rest, so
+    // fewer heats can't put them ahead (#89).
+    const results: UnifiedResultsResponseDto[] = Array.from(
+      carResults.entries(),
+    )
       .map(([carId, data]) => ({
         carId,
         rank: data.rank,
         racerType: data.racerType,
         raceType: data.raceType,
         weightedTotal: data.weightedTotal,
+        ...(stage && {
+          heatsRun: data.heatsRun,
+          heatsScheduled: data.heatsScheduled,
+          stageHeatsRun,
+          stageHeatsTotal,
+        }),
       }))
-      .sort((a, b) => a.weightedTotal - b.weightedTotal);
-  }
-  
-  async getBestOfTheRest(rank: string): Promise<RankResultsResponseDto[]> {
-    this.logger.debug(`getBestOfTheRest called with rank: ${rank}`);
+      .sort((a, b) => {
+        if (!stage) return a.weightedTotal - b.weightedTotal;
+        const [aDone, bDone] = [a, b].map(
+          (r) => r.heatsRun === r.heatsScheduled,
+        );
+        if (aDone !== bDone) return aDone ? -1 : 1;
+        // Among unfinished cars, the ones further along come first.
+        const heatsDiff = aDone ? 0 : b.heatsRun! - a.heatsRun!;
+        return heatsDiff || a.weightedTotal - b.weightedTotal;
+      });
 
-    // Get all car IDs that are in the finals race (raceType 30) for racers with the specified rank
-    const finalCarIds = await this.prisma.heatLane.findMany({
+    if (filters.raceType === Number(RaceStage.FINAL)) {
+      // Only cars that have run all their heats get a place.
+      const done = (r: UnifiedResultsResponseDto) =>
+        r.heatsRun === r.heatsScheduled;
+      return this.withCarDetails([
+        ...(await this.applyFinalRunoffs(results.filter(done), whereClause)),
+        ...results.filter((r) => !done(r)),
+      ]);
+    }
+    return this.withCarDetails(results);
+  }
+
+  /** Adds each result's car and racer, with one query for all of them (#89). */
+  private async withCarDetails<T extends { carId: number }>(
+    results: T[],
+  ): Promise<(T & CarDetailsDto)[]> {
+    if (results.length === 0) return [];
+    const cars = await this.prisma.car.findMany({
       select: {
-        carId: true,
+        id: true,
+        carNumber: true,
+        name: true,
+        racerId: true,
+        racer: { select: { name: true, den: true, rank: true } },
       },
+      where: { id: { in: results.map((r) => r.carId) } },
+    });
+    const byId = new Map(cars.map((c) => [c.id, c]));
+    return results.map((result) => {
+      const car = byId.get(result.carId);
+      return car
+        ? {
+            ...result,
+            carNumber: car.carNumber,
+            carName: car.name,
+            racerId: car.racerId,
+            racerName: car.racer.name,
+            den: car.racer.den,
+            racerRank: car.racer.rank,
+          }
+        : result;
+    });
+  }
+
+  /**
+   * Orders final results using the final run-offs to break ties (#87) and
+   * gives each car its place. Cars still tied share a place.
+   */
+  private async applyFinalRunoffs(
+    results: UnifiedResultsResponseDto[],
+    finalWhere: Prisma.HeatLaneWhereInput,
+  ): Promise<UnifiedResultsResponseDto[]> {
+    // Same division and rank filters as the final, but the run-off stage.
+    const runoffLanes = await this.prisma.heatLane.findMany({
+      select: { raceId: true, carId: true, result: true },
       where: {
-        raceType: 30, // Finals race type
-        car: {
-          racer: {
-            rank: rank,
-          },
-        },
+        ...finalWhere,
+        raceType: RaceStage.FINAL_DEADHEAT,
+        result: { not: null },
       },
-      distinct: ['carId'],
     });
 
-    const finalsCarIdSet = new Set(finalCarIds.map(lane => lane.carId).filter(id => id !== null));
-    this.logger.debug(`Finals car IDs (excluded): ${JSON.stringify(Array.from(finalsCarIdSet))}`);
+    const standings = orderFinalStandings(
+      results.map((r) => ({ carId: r.carId, totalScore: r.weightedTotal })),
+      groupRunoffLanes(runoffLanes),
+    );
+    const byCar = new Map(results.map((r) => [r.carId, r]));
+    return standings.flatMap(({ place, carIds }) =>
+      carIds.map((carId) => ({ ...byCar.get(carId)!, place })),
+    );
+  }
 
-    // Get all heat lanes for cars whose racers have the specified rank, excluding finals cars
+  /**
+   * Cub den and rank standings (#108). Unpublished semifinals and finals are
+   * left out for everyone, so every screen shows the same standings.
+   */
+  async getTeamStandings(
+    published: readonly string[],
+  ): Promise<TeamStandingsResponseDto> {
+    const include = {
+      semifinal: published.includes(publishedKey('cub', RaceStage.SEMIFINAL)),
+      final: published.includes(publishedKey('cub', RaceStage.FINAL)),
+    };
     const heatLanes = await this.prisma.heatLane.findMany({
       select: {
         carId: true,
-        result: true,
+        raceId: true,
         raceType: true,
-        car: {
-          select: {
-            racer: {
-              select: {
-                rank: true,
-              },
-            },
-          },
-        },
+        result: true,
+        car: { select: { racer: { select: { den: true, rank: true } } } },
       },
-      where: {
-        result: {
-          not: 0,
-        },
-        carId: {
-          notIn: Array.from(finalsCarIdSet),
-        },
-        car: {
-          racer: {
-            rank: rank,
-          },
-        },
-      },
+      where: { racerType: 'cub', result: { gt: 0 } },
     });
-
-    this.logger.debug(`Found ${heatLanes.length} heat lanes for non-finals cars`);
-
-    // For each car, determine the highest race type they participated in and their score at that stage
-    const carHighestStage = new Map<number, { 
-      rank: string; 
-      highestRaceType: number; 
-      totalPlace: number;
-    }>();
-
-    console.log('API: Heat lanes considered for non-finals:', heatLanes);
-    console.log(
-      `API: carHighestStage map before processing:`,
-      Array.from(carHighestStage.entries()),
-    );
-
-    heatLanes.forEach((lane) => {
-      if (lane.carId && lane.result !== null && lane.raceType !== null) {
-        const weightedScore = lane.result * 100;
-        const existing = carHighestStage.get(lane.carId);
-        const racerRank = lane.car?.racer?.rank || rank;
-
-        if (existing) {
-          // If this is a higher race type, replace with new stage data
-          if (lane.raceType > existing.highestRaceType) {
-            this.logger.debug(`Car ${lane.carId}: upgrading from stage ${existing.highestRaceType} to ${lane.raceType}`);
-            existing.highestRaceType = lane.raceType;
-            existing.totalPlace = weightedScore;
-          } else if (lane.raceType === existing.highestRaceType) {
-            // Same stage, add to the score
-            existing.totalPlace += weightedScore;
-          }
-          // If lower race type, ignore it
-        } else {
-          this.logger.debug(`Car ${lane.carId}: initial stage ${lane.raceType}, score ${weightedScore}`);
-          carHighestStage.set(lane.carId, {
-            rank: racerRank,
-            highestRaceType: lane.raceType,
-            totalPlace: weightedScore,
-          });
-        }
-      }
+    const lanes = heatLanes.map(({ car, result, ...lane }) => ({
+      ...lane,
+      result: result!,
+      den: car.racer.den,
+      rank: car.racer.rank,
+    }));
+    const cars = await this.prisma.car.findMany({
+      select: { id: true, racer: { select: { den: true, rank: true } } },
+      where: { racer: { racerType: 'cub' } },
     });
-
-    this.logger.debug(`Car highest stages: ${JSON.stringify(Array.from(carHighestStage.entries()))}`);
-
-    // Convert to array and sort by highest stage first (descending), then by score within stage (ascending)
-    const sortedResults = Array.from(carHighestStage.entries())
-      .map(([carId, data]) => ({
-        carId,
-        rank: data.rank,
-        raceType: data.highestRaceType,
-        totalPlace: data.totalPlace,
-      }))
-      .sort((a, b) => {
-        // First sort by race type (higher stage is better)
-        if (a.raceType !== b.raceType) {
-          return b.raceType - a.raceType;
-        }
-        // Within same stage, sort by score (lower is better)
-        return a.totalPlace - b.totalPlace;
-      });
-
-    this.logger.debug(`Sorted results: ${JSON.stringify(sortedResults)}`);
-
-    // Return all cars with the best combination (highest stage + best score at that stage)
-    if (sortedResults.length === 0) {
-      this.logger.debug('No results found');
-      return [];
-    }
-
-    const topStage = sortedResults[0].raceType;
-    const topScore = sortedResults[0].totalPlace;
-    this.logger.debug(`Top stage: ${topStage}, Top score: ${topScore}`);
-    
-    const finalResults = sortedResults.filter(result => 
-      result.raceType === topStage && result.totalPlace === topScore
-    );
-    this.logger.debug(`Returning ${finalResults.length} results: ${JSON.stringify(finalResults)}`);
-    
-    return finalResults;
+    const roster = cars.map(({ id, racer }) => ({ carId: id, ...racer }));
+    return {
+      ...computeTeamStandings(lanes, include, roster),
+      semifinalIncluded: include.semifinal,
+      finalIncluded: include.final,
+    };
   }
-  
+
+  async getBestOfTheRest(rank: string): Promise<RankResultsResponseDto[]> {
+    this.logger.debug(`getBestOfTheRest called with rank: ${rank}`);
+    return this.withCarDetails(await findBestOfTheRest(this.prisma, rank));
+  }
 }

@@ -3,11 +3,11 @@
 import Layout from "@/components/Layout";
 import DashboardCard from "@/components/DashboardCard";
 import { useDashboardData } from "@/hooks/useDashboardData";
-import { Leaderboard } from "@/components/results/Leaderboard";
-import { RaceType } from "@/lib/api/races";
+import DivisionCard from "@/components/results/DivisionCard";
 import { RacerType } from "@/lib/api/racers";
 import RacerLoginSelect from "@/components/racers/RacerLoginSelect";
 import RacerDashboardDetails from "@/components/racers/RacerDashboardDetails";
+import TeamStandingsSection from "@/components/results/TeamStandingsSection";
 
 export default function Home() {
   const { data, loading, refreshing, error, lastUpdated } = useDashboardData();
@@ -42,28 +42,15 @@ export default function Home() {
             <DashboardCard title="Racers" count={data.racers} href="/racers" />
           </div>
 
-          {/* Overall Leaderboard */}
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Preliminary} racerType={RacerType.CUB} />
-            <Leaderboard raceType={RaceType.Semifinal} racerType={RacerType.CUB} />
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.CUB} />
+          {/* One card of standings per division (#202) */}
+          <div className="space-y-6 mb-8">
+            <DivisionCard racerType={RacerType.CUB} />
+            <DivisionCard racerType={RacerType.SIBLING} />
+            <DivisionCard racerType={RacerType.ADULT} />
           </div>
 
-          {/* Sibling and Adult Leaderboards */}
-
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Preliminary} racerType={RacerType.SIBLING} />
-            <Leaderboard raceType={RaceType.Semifinal} racerType={RacerType.SIBLING} />
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.SIBLING} />            
-          </div>
-
-          <div className="mb-8">
-            <Leaderboard raceType={RaceType.Preliminary} racerType={RacerType.ADULT} />
-            <Leaderboard raceType={RaceType.Semifinal} racerType={RacerType.ADULT} />
-            <Leaderboard raceType={RaceType.Final} racerType={RacerType.ADULT} />
-          </div>
-          
-          {/* Den Leaderboard */}
+          {/* Den and rank standings (#108) */}
+          <TeamStandingsSection showDenRank />
 
 
         </>

@@ -1,4 +1,5 @@
 import { fetchPinewoodAPI } from "./api";
+import { errorFromResponse } from "./errors";
 export interface Person {
   id: number;
   name: string;
@@ -7,6 +8,7 @@ export interface Person {
 
 export interface Car {
   id: string;
+  carNumber: number;
   image: string;
   year: number;
   racerId: number;
@@ -18,7 +20,7 @@ export interface Car {
 export async function fetchPersonById(racerId: number): Promise<Person> {
   const res = await fetchPinewoodAPI(`/api/racer/${racerId}`);
   if (!res.ok) {
-    throw new Error("Failed to fetch racer");
+    throw await errorFromResponse(res, "Failed to fetch racer");
   }
   return res.json();
 }
@@ -27,7 +29,7 @@ export async function fetchPersonById(racerId: number): Promise<Person> {
 export async function fetchCars() {
   const res = await fetchPinewoodAPI(`/api/car`);
   if (!res.ok) {
-    throw new Error("Failed to fetch cars");
+    throw await errorFromResponse(res, "Failed to fetch cars");
   }
   const cars: Car[] = await res.json();
   // Fetch and attach racer for each car if not present
@@ -45,7 +47,7 @@ export async function fetchCars() {
   return cars;
 }
 
-export async function createCar(car: Omit<Car, "id">): Promise<Car> {
+export async function createCar(car: Omit<Car, "id" | "carNumber"> & { carNumber?: number }): Promise<Car> {
   const res = await fetchPinewoodAPI(`/api/car`, {
     method: "POST",
     headers: {
@@ -55,7 +57,7 @@ export async function createCar(car: Omit<Car, "id">): Promise<Car> {
   });
 
   if (!res.ok) {
-    throw new Error("Failed to create car");
+    throw await errorFromResponse(res, "Failed to create car");
   }
 
   const createdCar: Car = await res.json();
