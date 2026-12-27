@@ -1,19 +1,27 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import Image from "next/image";
-import { Car, getCarImage } from "@/lib/api/cars";
+import { CarInput, getCarImage } from "@/lib/api/cars";
 import { Racer } from "@/lib/api/racers";
 
 interface CarFormProps {
-  car: Omit<Car, "id">;
-  onChange: (car: Omit<Car, "id">) => void;
+  car: CarInput;
+  onChange: (car: CarInput) => void;
   racer: Racer;
   hideSubmit?: boolean;
+  // The edit page shows the racer's own fields, so the read-only summary is redundant.
+  hideRacerSummary?: boolean;
+  // Organizers can correct the number written on the car (#93).
+  showCarNumber?: boolean;
   onSubmit?: () => void; // parent handles submit
 }
-export default function CarForm({ car, onChange, racer, hideSubmit, onSubmit }: CarFormProps) {
+export default function CarForm({ car, onChange, racer, hideSubmit, hideRacerSummary, showCarNumber, onSubmit }: CarFormProps) {
+  // Ids tie each label to its input, for screen readers and getByLabel in tests.
+  const nameId = useId();
+  const weightId = useId();
+  const numberId = useId();
 
-  function handleChange<K extends keyof Omit<Car, "id">>(field: K, value: Omit<Car, "id">[K]) {
+  function handleChange<K extends keyof CarInput>(field: K, value: CarInput[K]) {
     onChange({ ...car, [field]: value });
   }
 
@@ -83,18 +91,35 @@ export default function CarForm({ car, onChange, racer, hideSubmit, onSubmit }: 
     onSubmit?.();
   }
 
-  return (
+  // When embedded (hideSubmit), the parent owns the <form>; nesting forms is invalid HTML and
+  // would make Enter submit only this inner form (#115).
+  const fields = (
     <>
-      <div className="mb-4 p-3 bg-gray-50 border rounded">
-        <div><span className="font-bold">Racer:</span> {racer.name}</div>
-        <div><span className="font-bold">Rank:</span> {racer.rank}</div>
-        {racer.den && <div><span className="font-bold">Den:</span> {racer.den}</div>}
-      </div>
-  <form onSubmit={handleInternalSubmit} className="space-y-4">
+        {showCarNumber && (
+          <div>
+            <label htmlFor={numberId} className="block text-sm font-bold mb-1">Car Number</label>
+            <input
+              id={numberId}
+              type="number"
+              min={1}
+              step={1}
+              data-testid="car-number-input"
+              className="border p-2 w-full"
+              value={car.carNumber ?? ""}
+              onChange={(e) => handleChange("carNumber", e.target.value === "" ? undefined : parseInt(e.target.value, 10))}
+              required
+              aria-describedby={`${numberId}-hint`}
+            />
+            <p id={`${numberId}-hint`} className="text-xs text-gray-600 mt-1">The number written on the car. Cub, sibling and adult cars share one set of numbers, so each car needs its own.</p>
+          </div>
+        )}
+
         <div>
-          <label className="block text-sm font-bold mb-1">Car Name</label>
+          <label htmlFor={nameId} className="block text-sm font-bold mb-1">Car Name</label>
           <input
+            id={nameId}
             type="text"
+            data-testid="car-name-input"
             className="border p-2 w-full"
             value={car.name}
             onChange={(e) => handleChange("name", e.target.value)}
@@ -138,13 +163,19 @@ export default function CarForm({ car, onChange, racer, hideSubmit, onSubmit }: 
         </div> */}
 
         <div>
-          <label className="block text-sm font-bold mb-1">Weight</label>
+          <label htmlFor={weightId} className="block text-sm font-bold mb-1">Weight</label>
           <input
+            id={weightId}
             type="text"
+            data-testid="car-weight-input"
             className="border p-2 w-full"
             value={car.weight}
             onChange={(e) => handleChange("weight", e.target.value)}
+            // The server rejects a car without a weight, so say so up front.
+            required
+            aria-describedby={`${weightId}-hint`}
           />
+          <p id={`${weightId}-hint`} className="text-xs text-gray-600 mt-1">Required. Enter the weight from weigh-in.</p>
         </div>
 
         {!hideSubmit && (
@@ -155,7 +186,21 @@ export default function CarForm({ car, onChange, racer, hideSubmit, onSubmit }: 
             Save Car
           </button>
         )}
-      </form>
+    </>
+  );
+
+  return (
+    <>
+      {!hideRacerSummary && <div className="mb-4 p-3 bg-gray-50 border rounded">
+        <div><span className="font-bold">Racer:</span> {racer.name}</div>
+        <div><span className="font-bold">Rank:</span> {racer.rank}</div>
+        {racer.den && <div><span className="font-bold">Den:</span> {racer.den}</div>}
+      </div>}
+      {hideSubmit ? (
+        <div className="space-y-4">{fields}</div>
+      ) : (
+        <form onSubmit={handleInternalSubmit} className="space-y-4">{fields}</form>
+      )}
     </>
   );
 }

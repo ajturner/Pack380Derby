@@ -6,6 +6,9 @@ export class CarResponseDto implements CarModel {
   id: number;
 
   @ApiProperty()
+  carNumber: number;
+
+  @ApiProperty()
   name: string;
 
   @ApiProperty()
@@ -19,6 +22,4 @@ export class CarResponseDto implements CarModel {
 
   @ApiProperty()
   image: string;
-
- 
 }

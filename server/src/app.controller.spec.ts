@@ -15,7 +15,7 @@ describe('AppController', () => {
   });
 
   describe('root', () => {
-    it('should return a link to the API docs', () => {
+    it('should link to the API docs', () => {
       expect(appController.getHello()).toBe('<a href="/api/docs">API Docs</a>');
     });
   });
